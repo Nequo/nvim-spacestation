@@ -3,6 +3,7 @@ vim.lsp.enable {
   'gopls',
   'gh-actions',
   'gleam',
+  'sourcekit-lsp',
 }
 
 vim.diagnostic.config {

@@ -3,6 +3,8 @@ vim.g.maplocalleader = ','
 
 local opt = vim.opt
 
+vim.g.mono_color_comments = true
+
 local function set_background_from_macos()
   local handle = io.popen 'defaults read -g AppleInterfaceStyle 2>/dev/null'
   local result = handle:read '*a'
@@ -86,14 +88,12 @@ map("n", "<leader>q", function() -- toggle quickfix
   vim.cmd("copen")
 end)
 
-vim.g.mono_color_comments = true
-
 require 'lsp'
 require 'statusline'
 
 -- https://github.com/neovim/neovim/pull/27855
 require('vim._extui').enable({
-  enable = true, -- Whether to enable or disable the UI.
+  enable = false, -- Whether to enable or disable the UI.
   msg = { -- Options related to the message module.
     ---@type 'cmd'|'msg' Where to place regular messages, either in the
     ---cmdline or in a separate ephemeral message window.
@@ -112,7 +112,7 @@ vim.pack.add {
   { src = gh 'nvim-mini/mini.nvim' },
 }
 local nts = require 'nvim-treesitter'
-local langs = { 'lua', 'rust', 'go', 'zig', 'yaml' }
+local langs = { 'lua', 'rust', 'go', 'zig', 'yaml', 'swift' }
 
 nts.setup {
   install_dir = vim.fn.stdpath 'data' .. '/site',
