@@ -5,26 +5,27 @@ local opt = vim.opt
 
 vim.g.mono_color_comments = true
 
-local function set_background_from_macos()
-  local handle = io.popen 'defaults read -g AppleInterfaceStyle 2>/dev/null'
-  local result = handle:read '*a'
-  handle:close()
-
-  if result:match 'Dark' then
-    vim.o.background = 'dark'
-    vim.cmd [[colorscheme flexoki-mono]]
-  else
-    vim.o.background = 'light'
-    vim.cmd [[colorscheme flexoki-mono-light]]
-  end
-end
-
-if vim.loop.os_uname().sysname == 'Darwin' then
-  set_background_from_macos()
-else
-  vim.o.background = 'dark'
-  vim.cmd [[colorscheme flexoki-mono]]
-end
+-- local function set_background_from_macos()
+--   local handle = io.popen 'defaults read -g AppleInterfaceStyle 2>/dev/null'
+--   local result = handle:read '*a'
+--   handle:close()
+--
+--   if result:match 'Dark' then
+--     vim.o.background = 'dark'
+--     vim.cmd [[colorscheme flexoki-mono]]
+--   else
+--     vim.o.background = 'light'
+--     vim.cmd [[colorscheme flexoki-mono-light]]
+--   end
+-- end
+--
+-- if vim.loop.os_uname().sysname == 'Darwin' then
+--   set_background_from_macos()
+-- else
+--   vim.o.background = 'dark'
+--   vim.cmd [[colorscheme flexoki-mono]]
+-- end
+vim.cmd [[colorscheme nord]]
 
 opt.shortmess = ''
 opt.shortmess = opt.shortmess + 'ct'
@@ -92,8 +93,8 @@ require 'lsp'
 require 'statusline'
 
 -- https://github.com/neovim/neovim/pull/27855
-require('vim._extui').enable({
-  enable = false, -- Whether to enable or disable the UI.
+require('vim._core.ui2').enable({
+  enable = true, -- Whether to enable or disable the UI.
   msg = { -- Options related to the message module.
     ---@type 'cmd'|'msg' Where to place regular messages, either in the
     ---cmdline or in a separate ephemeral message window.

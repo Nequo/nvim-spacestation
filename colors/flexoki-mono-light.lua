@@ -5,6 +5,7 @@
 
 -- Options
 -- vim.g.mono_color_comments = true  -- Use cyan for comments
+-- vim.g.mono_add_syntax = true      -- Use colored syntax highlighting
 
 local palette = require('flexoki-palette')
 local c = palette.light()
@@ -59,39 +60,39 @@ local function get_highlight_groups()
     NormalFloat = { fg = c.tx_2, bg = c.bg },
     FloatBorder = { fg = c.tx_3, bg = c.bg },
 
-    -- GENERAL SYNTAX (monochromatic)
-    Boolean = { fg = c.tx },
-    Character = { fg = c.tx },
+    -- GENERAL SYNTAX
+    Boolean = { fg = vim.g.mono_add_syntax and c.ma or c.tx },
+    Character = { fg = vim.g.mono_add_syntax and c.cy or c.tx },
     Comment = { fg = vim.g.mono_color_comments and c.cy or c.tx_3, italic = false },
-    Conditional = { fg = c.tx },
-    Constant = { fg = c.tx },
-    Define = { fg = c.tx },
-    Float = { fg = c.tx },
-    Function = { fg = c.tx },
-    Identifier = { fg = c.tx },
-    Keyword = { fg = c.tx },
-    Label = { fg = c.tx },
+    Conditional = { fg = vim.g.mono_add_syntax and c.gr or c.tx },
+    Constant = { fg = vim.g.mono_add_syntax and c.ye or c.tx },
+    Define = { fg = vim.g.mono_add_syntax and c.ma or c.tx },
+    Float = { fg = vim.g.mono_add_syntax and c.pu or c.tx },
+    Function = { fg = vim.g.mono_add_syntax and c.or_ or c.tx },
+    Identifier = { fg = vim.g.mono_add_syntax and c.bl or c.tx },
+    Keyword = { fg = vim.g.mono_add_syntax and c.gr or c.tx },
+    Label = { fg = vim.g.mono_add_syntax and c.gr or c.tx },
     NonText = { fg = c.tx_3 },
-    Number = { fg = c.tx },
+    Number = { fg = vim.g.mono_add_syntax and c.pu or c.tx },
     Operator = { fg = c.tx },
-    PreProc = { fg = c.tx },
+    PreProc = { fg = vim.g.mono_add_syntax and c.ma or c.tx },
     Special = { fg = c.tx },
     SpecialKey = { fg = c.bl, bold = true },
     SpecialComment = { fg = c.tx, bg = 'NONE' },
-    SpecialChar = { fg = c.ma, bg = 'NONE' },
+    SpecialChar = { fg = vim.g.mono_add_syntax and c.ma or c.tx, bg = 'NONE' },
     SpellBad = { fg = c.re, underline = true },
     SpellCap = { fg = c.tx, underline = true },
     SpellLocal = { fg = c.tx, underline = true },
     SpellRare = { fg = c.pu, underline = true },
     Statement = { fg = 'NONE', bg = 'NONE' },
-    StorageClass = { fg = c.tx },
-    String = { fg = c.tx },
-    Structure = { fg = c.tx },
-    Typedef = { fg = c.tx },
-    Tag = { fg = c.tx },
+    StorageClass = { fg = vim.g.mono_add_syntax and c.or_ or c.tx },
+    String = { fg = vim.g.mono_add_syntax and c.cy or c.tx },
+    Structure = { fg = vim.g.mono_add_syntax and c.or_ or c.tx },
+    Typedef = { fg = vim.g.mono_add_syntax and c.or_ or c.tx },
+    Tag = { fg = vim.g.mono_add_syntax and c.cy or c.tx },
     Title = { fg = c.bl, bold = true },
     Todo = { fg = c.ma, bold = true },
-    Type = { fg = 'NONE', bg = 'NONE' },
+    Type = { fg = vim.g.mono_add_syntax and c.gr or 'NONE', bg = 'NONE' },
     Underlined = { underline = true },
     WarningMsg = { fg = c.re, bg = c.bg },
     ErrorMsg = { fg = c.re, bg = 'NONE', bold = true },
@@ -109,13 +110,13 @@ local function get_highlight_groups()
     QuickFixLine = { fg = 'NONE', bg = c.ui },
     Whitespace = { fg = c.tx_3, bg = 'NONE' },
 
-    -- Syntax linking (monochromatic - most link to Statement)
+    -- Syntax linking
     Repeat = { link = 'Keyword' },
     Exception = { link = 'Keyword' },
-    Include = { fg = c.re, bg = 'NONE' },
-    Macro = { fg = c.ma, bg = 'NONE' },
-    PreCondit = { fg = c.ma, bg = 'NONE' },
-    Debug = { fg = c.ma, bg = 'NONE' },
+    Include = { fg = vim.g.mono_add_syntax and c.re or c.tx, bg = 'NONE' },
+    Macro = { fg = vim.g.mono_add_syntax and c.ma or c.tx, bg = 'NONE' },
+    PreCondit = { fg = vim.g.mono_add_syntax and c.ma or c.tx, bg = 'NONE' },
+    Debug = { fg = vim.g.mono_add_syntax and c.ma or c.tx, bg = 'NONE' },
     Delimiter = { link = 'Special' },
 
     -- DIAGNOSTICS
