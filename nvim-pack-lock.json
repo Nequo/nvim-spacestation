@@ -1,5 +1,9 @@
 {
   "plugins": {
+    "arete.nvim": {
+      "rev": "f2162e49b527213d2e1cfc16e4e189ca8fc918e8",
+      "src": "https://github.com/szymonwilczek/arete.nvim"
+    },
     "mini.nvim": {
       "rev": "9b935c218ddba02e5dc75c94f90143bce1f7c646",
       "src": "https://github.com/nvim-mini/mini.nvim"

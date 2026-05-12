@@ -25,7 +25,7 @@ vim.g.mono_color_comments = true
 --   vim.o.background = 'dark'
 --   vim.cmd [[colorscheme flexoki-mono]]
 -- end
-vim.cmd [[colorscheme nord]]
+vim.cmd[[ colorscheme bilgewaters ]]
 
 opt.shortmess = ''
 opt.shortmess = opt.shortmess + 'ct'
@@ -63,6 +63,8 @@ opt.scrolloff = 10 -- Make it so there are always ten lines below my cursor
 opt.autoindent = true
 opt.cindent = true
 opt.wrap = true
+opt.showbreak = '↪ '
+opt.breakindent = true -- make wrapped lines continue visually indented
 opt.tabstop = 4
 opt.shiftwidth = 4
 opt.softtabstop = 4
@@ -74,8 +76,8 @@ opt.mouse = 'a'
 opt.listchars = { tab = '  ', trail = '·', extends = '»', precedes = '«', nbsp = '░' }
 opt.list = true
 
-opt.winborder = 'single'
-opt.pumborder = 'single'
+opt.winborder = 'rounded'
+opt.pumborder = 'rounded'
 
 local opts = { silent = true }
 local map = vim.keymap.set
@@ -111,6 +113,7 @@ vim.pack.add {
   { src = gh 'nvim-treesitter/nvim-treesitter' },
   { src = gh 'stevearc/oil.nvim' },
   { src = gh 'nvim-mini/mini.nvim' },
+
 }
 local nts = require 'nvim-treesitter'
 local langs = { 'lua', 'rust', 'go', 'zig', 'yaml', 'swift' }
