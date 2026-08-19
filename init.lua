@@ -3,28 +3,6 @@ vim.g.maplocalleader = ','
 
 local opt = vim.opt
 
-vim.g.mono_color_comments = true
-
--- local function set_background_from_macos()
---   local handle = io.popen 'defaults read -g AppleInterfaceStyle 2>/dev/null'
---   local result = handle:read '*a'
---   handle:close()
---
---   if result:match 'Dark' then
---     vim.o.background = 'dark'
---     vim.cmd [[colorscheme flexoki-mono]]
---   else
---     vim.o.background = 'light'
---     vim.cmd [[colorscheme flexoki-mono-light]]
---   end
--- end
---
--- if vim.loop.os_uname().sysname == 'Darwin' then
---   set_background_from_macos()
--- else
---   vim.o.background = 'dark'
---   vim.cmd [[colorscheme flexoki-mono]]
--- end
 vim.cmd[[ colorscheme bilgewaters ]]
 
 opt.shortmess = ''
