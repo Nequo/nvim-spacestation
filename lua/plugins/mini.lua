@@ -56,6 +56,11 @@ map('n', '<leader>fcg', function()
     source = { cwd = vim.fn.expand '~/.config/ghostty' },
   })
 end, { desc = 'Pick ghostty config files' })
+map('n', '<leader>ft', function()
+  MiniPick.builtin.files({}, {
+    source = { cwd = vim.fn.expand '~/notes' },
+  })
+end, { desc = 'Pick notes files' })
 map('n', '<leader>fg', '<Cmd>Pick grep_live<CR>')
 
 require('mini.completion').setup()

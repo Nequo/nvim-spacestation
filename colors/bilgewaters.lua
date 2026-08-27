@@ -208,6 +208,12 @@ local function get_highlight_groups()
     markdownIdDeclaration = { fg = c.cyan },
     markdownUrl = { fg = c.blue_light },
 
+    -- TEAM.NVIM
+    TeamOwner = { fg = c.magenta },
+    TeamTag = { fg = c.cyan },
+    TeamDue = { fg = c.yellow },
+    TeamOverdue = { fg = c.red, bold = true },
+
     -- DEBUG
     debugPC = { bg = c.black_light },
     debugBreakpoint = { fg = c.red, bg = c.black_light },

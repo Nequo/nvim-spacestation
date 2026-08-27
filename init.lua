@@ -113,6 +113,10 @@ vim.api.nvim_create_autocmd('FileType', {
 })
 require 'plugins.oil'
 require 'plugins.mini'
+require('team').setup {
+  root = '~/notes/team',
+  ignore = { '**/example.md' },
+}
 
 -- from https://github.com/hifanx/dotfiles/blob/master/nvim/.config/nvim/init.lua
 vim.api.nvim_create_autocmd('FileType', {
