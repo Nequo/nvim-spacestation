@@ -14,14 +14,19 @@
 --- Views toggle: running the same one again closes its window, and they redraw
 --- themselves when you write any .md file under root.
 ---
---- Commands:
----   :TeamTasks [name]   open tasks (all, or for one person) -> quickfix
----   :TeamBoard          every open task grouped by owner    -> scratch buffer
----   :TeamUnowned        open tasks with no @owner           -> quickfix
----   :TeamMaybe [name]   [?] tasks, the someday pile          -> quickfix
----   :TeamOverdue [name] anything past its !due date          -> quickfix
----   :Team11 [name]      1:1 prep: person file + new dated entry + their tasks
----   :TeamCapture        prompt for a task and file it under a person
+--- Commands, with their default mappings:
+---   :TeamTasks [name]    <leader>tt  open tasks (all, or for one person) -> quickfix
+---   :TeamBoard           <leader>tb  every open task grouped by owner    -> scratch buffer
+---   :TeamOverdue [name]  <leader>to  anything past its !due date         -> quickfix
+---   :TeamMaybe [name]    <leader>tm  [?] tasks, the someday pile         -> quickfix
+---   :TeamCapture         <leader>ta  prompt for a task, file it under a person
+---   :Team11 [name]       <leader>t1  1:1 prep: person file + dated entry + their tasks
+---   :TeamUnowned         (none)      open tasks with no @owner           -> quickfix
+---
+--- Buffer-local mappings:
+---   <leader>tc  cycle the checkbox on the current line (any markdown buffer)
+---   <CR>        in a view, jump to that task in its file
+---   q           in a view, close it
 
 local M = {}
 
@@ -34,8 +39,6 @@ local config = {
   tasks_heading = 'Tasks',
   -- glob patterns, matched against paths relative to root, e.g. 'archive/**'
   ignore = {},
-  -- shown in the views in place of a task's `&<url>`
-  link_marker = '↗',
   -- narrow 'complete' in notes buffers to the current file. The default scans
   -- other windows and every loaded *and unloaded* buffer, which prints
   -- "Scanning..." and repaints the cmdline on each keystroke. Set false to keep
@@ -83,7 +86,6 @@ local function parse_task(line)
     :gsub('%s@[%w%.%-_]+', '')
     :gsub('%s%+[%w%.%-_]+', '')
     :gsub('%s!%d%d%d%d%-%d%d%-%d%d', '')
-    :gsub('%s&%S+', '')
     :gsub('^%s+', '')
     :gsub('%s+$', '')
 
@@ -92,7 +94,6 @@ local function parse_task(line)
     owners = owners,
     tags = tags,
     due = padded:match('%s!(%d%d%d%d%-%d%d%-%d%d)'),
-    url = padded:match('%s&(%S+)'),
     title = title,
     text = text,
     indent = #indent,
@@ -223,9 +224,7 @@ local function render_task(task)
   local over = days_over(task)
   local due = task.due and ('  !' .. task.due) or ''
   local late = over and (' (%dd over)'):format(over) or ''
-  -- a marker, not the URL: the views are for scanning, and `gl` opens it
-  local link = task.url and '  ' .. config.link_marker or ''
-  return ('- [%s] %s%s%s%s'):format(MARK[task.state], task.title, link, due, late)
+  return ('- [%s] %s%s%s'):format(MARK[task.state], task.title, due, late)
 end
 
 local function is_active(task)
@@ -312,7 +311,6 @@ local function define_highlights()
     TeamTag = 'Special',
     TeamDue = 'Constant',
     TeamOverdue = 'DiagnosticError',
-    TeamLink = 'Comment',
   }
   for group, target in pairs(defaults) do
     vim.api.nvim_set_hl(0, group, { link = target, default = true })
@@ -342,8 +340,6 @@ local function tokens(line)
   collect('%s()%+[%w%.%-_]+()', 'TeamTag')
   collect('%s()!%d%d%d%d%-%d%d%-%d%d()', days_over(task) and 'TeamOverdue' or 'TeamDue')
   collect('()%(%d+d over%)()', 'TeamOverdue')
-  collect('%s()&%S+()', 'TeamLink')
-  collect('()' .. vim.pesc(config.link_marker) .. '()', 'TeamLink')
   return out
 end
 
@@ -606,7 +602,7 @@ local function panel_lines(person)
     panel[#panel + 1] = ('## %s (%d)'):format(title, #list)
     for _, t in ipairs(list) do
       panel[#panel + 1] = render_task(t)
-      jumps[#panel] = { path = t.path, lnum = t.lnum, url = t.url }
+      jumps[#panel] = { path = t.path, lnum = t.lnum }
     end
     panel[#panel + 1] = ''
   end
@@ -664,7 +660,7 @@ local function board_lines()
     lines[#lines + 1] = ('## %s (%d)'):format(name, #list)
     for _, t in ipairs(list) do
       lines[#lines + 1] = render_task(t)
-      jumps[#lines] = { path = t.path, lnum = t.lnum, url = t.url }
+      jumps[#lines] = { path = t.path, lnum = t.lnum }
     end
     lines[#lines + 1] = ''
   end
