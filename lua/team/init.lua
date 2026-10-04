@@ -1,32 +1,21 @@
---- team.nvim — a small plugin for tracking who owns what, and 1:1 notes.
----
---- Install as `lua/team/init.lua` in your config (or a plugin dir), then:
+--- team.nvim — private 1:1 notes for a handful of direct reports.
 ---
 ---   require('team').setup({ root = '~/notes/team' })
 ---
---- Conventions it expects:
----   Tasks   : `- [ ] Do the thing @sue +tag !2026-09-15` in ANY .md file under root
----   States  : [ ] open   [>] waiting   [?] maybe   [x] done   [-] dropped
----   Fences  : task lines inside ``` or ~~~ code blocks are ignored
----   People  : `<root>/people/<name>.md`, with a `## 1:1` section, newest entry first
----   Ignore  : `ignore = { 'archive/**' }` — globs, relative to root
+--- One file per person, `<root>/people/<name>.md`, four sections: Agenda (what
+--- to raise next time), Waiting for (what they owe you), I owe (the reverse),
+--- and 1:1 (`### yyyymmdd` entries, newest first). Items are list lines stamped
+--- with the day they were added: `- 20260812 vendor ticket update +oncall`.
 ---
---- Views toggle: running the same one again closes its window, and they redraw
---- themselves when you write any .md file under root.
+--- Not a task tracker — work with a deadline and an audience belongs on the
+--- shared board. See AGENTS.md for the whole design.
 ---
---- Commands, with their default mappings:
----   :TeamTasks [name]    <leader>tt  open tasks (all, or for one person) -> quickfix
----   :TeamBoard           <leader>tb  every open task grouped by owner    -> scratch buffer
----   :TeamOverdue [name]  <leader>to  anything past its !due date         -> quickfix
----   :TeamMaybe [name]    <leader>tm  [?] tasks, the someday pile         -> quickfix
----   :TeamCapture         <leader>ta  prompt for a task, file it under a person
----   :Team11 [name]       <leader>t1  1:1 prep: person file + dated entry + their tasks
----   :TeamUnowned         (none)      open tasks with no @owner           -> quickfix
----
---- Buffer-local mappings:
----   <leader>tc  cycle the checkbox on the current line (any markdown buffer)
----   <CR>        in a view, jump to that task in its file
----   q           in a view, close it
+---   :Team          <leader>tt  everyone: cadence and what's open
+---   :TeamStandup   <leader>ts  standups/YYYY/MM/DD.md, last one beside it
+---   :Team11 [name] <leader>t1  their file at today's entry, panel beside it
+---   :TeamAdd [list]<leader>ta  add to Agenda ( tw waiting, to owe )
+---   :TeamResolve   <leader>tx  move the item under the cursor into today
+---   <CR> / q                   in a view: jump to the line / go back
 
 local M = {}
 
@@ -35,382 +24,63 @@ local uv = vim.uv or vim.loop
 local config = {
   root = vim.fn.expand('~/notes/team'),
   people_dir = 'people',
-  journal_heading = '1:1',
-  tasks_heading = 'Tasks',
-  -- glob patterns, matched against paths relative to root, e.g. 'archive/**'
-  ignore = {},
+  standups_dir = 'standups',
+  standup_sections = { 'Yesterday', 'Today' },
+  standup_exclude = {},
+  -- rename these and the parser follows; the keys are what the code speaks
+  headings = {
+    agenda = 'Agenda',
+    waiting = 'Waiting for',
+    owe = 'I owe',
+    journal = '1:1',
+  },
+  -- an item outstanding this long is flagged in the views
+  stale_days = 14,
+  -- someone you haven't sat down with in this long is flagged
+  cadence_days = 14,
   -- narrow 'complete' in notes buffers to the current file. The default scans
   -- other windows and every loaded *and unloaded* buffer, which prints
   -- "Scanning..." and repaints the cmdline on each keystroke. Set false to keep
   -- Neovim's default.
   quiet_completion = true,
-  -- states considered "live" in the default views; `maybe` is deliberately out,
-  -- so uncommitted work stays off the board — see :TeamMaybe
-  active = { open = true, waiting = true },
 }
 
-local STATE = {
-  [' '] = 'open',
-  ['?'] = 'maybe',
-  ['x'] = 'done',
-  ['X'] = 'done',
-  ['-'] = 'dropped',
-  ['>'] = 'waiting',
-}
-
-local MARK = { open = ' ', maybe = '?', waiting = '>', done = 'x', dropped = '-' }
+--- The three item lists, in the order they're shown.
+local LISTS = { 'agenda', 'waiting', 'owe' }
 
 --------------------------------------------------------------------------------
--- Parsing
+-- Dates
 --------------------------------------------------------------------------------
 
---- Parse a single line into a task, or nil if it isn't one.
---- Owners/tags must be preceded by whitespace so `bob@example.com` isn't an owner.
----@return table|nil
-local function parse_task(line)
-  local indent, mark, text = line:match('^(%s*)[-*]%s+%[(.)%]%s*(.*)$')
-  if not mark or not STATE[mark] then
+local function today()
+  return os.date('%Y%m%d')
+end
+
+--- yyyymmdd -> epoch. Midday, so a DST shift can't move a difference across a
+--- day boundary.
+local function stamp(date)
+  local y, m, d = date:match('^(%d%d%d%d)(%d%d)(%d%d)$')
+  return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
+end
+
+--- Whole days from `date` until today; nil if that isn't a date. Old notes were
+--- dated yyyy-mm-dd, which is why this can't assume.
+local function days_ago(date)
+  if type(date) ~= 'string' or not date:match('^%d%d%d%d%d%d%d%d$') then
     return nil
   end
-
-  local padded = ' ' .. text
-  local owners, tags = {}, {}
-  for o in padded:gmatch('%s@([%w%.%-_]+)') do
-    owners[#owners + 1] = o:lower()
-  end
-  for t in padded:gmatch('%s%+([%w%.%-_]+)') do
-    tags[#tags + 1] = t:lower()
-  end
-
-  local title = padded
-    :gsub('%s@[%w%.%-_]+', '')
-    :gsub('%s%+[%w%.%-_]+', '')
-    :gsub('%s!%d%d%d%d%-%d%d%-%d%d', '')
-    :gsub('^%s+', '')
-    :gsub('%s+$', '')
-
-  return {
-    state = STATE[mark],
-    owners = owners,
-    tags = tags,
-    due = padded:match('%s!(%d%d%d%d%-%d%d%-%d%d)'),
-    title = title,
-    text = text,
-    indent = #indent,
-  }
+  return math.max(0, math.floor(os.difftime(stamp(today()), stamp(date)) / 86400))
 end
 
-local warned_missing_root = false
-
---- Opening/closing delimiter of a fenced code block, or nil.
---- Follows CommonMark loosely: 3+ backticks or tildes, at most 3 leading spaces.
----@return string|nil char, integer|nil length
-local function fence_delim(line)
-  local indent, delim = line:match('^(%s*)(`+)')
-  if not delim then
-    indent, delim = line:match('^(%s*)(~+)')
-  end
-  if not delim or #indent > 3 or #delim < 3 then
-    return nil
-  end
-  return delim:sub(1, 1), #delim
-end
-
---- Compiled `config.ignore` globs. Rebuilt by `setup`.
-local ignore_matchers = {}
-
-local function build_ignores(patterns)
-  local out = {}
-  for _, pat in ipairs(patterns) do
-    local ok, matcher = pcall(vim.glob.to_lpeg, pat)
-    if ok then
-      out[#out + 1] = matcher
-    else
-      vim.notify(('team.nvim: bad ignore glob %q'):format(pat), vim.log.levels.ERROR)
-    end
-  end
-  return out
-end
-
---- `relpath` is relative to root, so globs read the way you'd write them.
-local function ignored(relpath)
-  for _, matcher in ipairs(ignore_matchers) do
-    if matcher:match(relpath) then
-      return true
-    end
-  end
-  return false
-end
+--------------------------------------------------------------------------------
+-- Files and buffers
+--------------------------------------------------------------------------------
 
 local function read_lines(path)
   local ok, lines = pcall(vim.fn.readfile, path)
   return ok and lines or {}
 end
 
---- Walk root and collect every task in every markdown file.
----@return table[] list of tasks with `path` and `lnum` attached
-local function scan()
-  local tasks = {}
-  local root = config.root
-
-  -- Missing root isn't fatal: the write paths (`ensure_person_file`) create it on
-  -- demand. Warn once so a typo'd `root` still surfaces, then read as empty.
-  if not uv.fs_stat(root) then
-    if not warned_missing_root then
-      warned_missing_root = true
-      vim.notify(('team.nvim: root does not exist yet: %s'):format(root), vim.log.levels.WARN)
-    end
-    return tasks
-  end
-
-  for name, type_ in vim.fs.dir(root, { depth = 8 }) do
-    if type_ == 'file' and name:match('%.md$') and not ignored(name) then
-      local path = vim.fs.joinpath(root, name)
-      -- Checklists pasted into a code block are examples, not work: skip them.
-      local fence_char, fence_len
-      for lnum, line in ipairs(read_lines(path)) do
-        local char, len = fence_delim(line)
-        if fence_char then
-          -- only a matching delimiter, at least as long, closes the block
-          if char == fence_char and len >= fence_len then
-            fence_char, fence_len = nil, nil
-          end
-        elseif char then
-          fence_char, fence_len = char, len
-        else
-          local task = parse_task(line)
-          if task then
-            task.path = path
-            task.lnum = lnum
-            -- a task in people/sue.md with no explicit @owner belongs to sue
-            local person = name:match('^' .. config.people_dir .. '/(.+)%.md$')
-            if person and #task.owners == 0 then
-              task.owners = { person:lower() }
-            end
-            tasks[#tasks + 1] = task
-          end
-        end
-      end
-    end
-  end
-
-  return tasks
-end
-
-local function today()
-  return os.date('%Y-%m-%d')
-end
-
---- Whole days a task is past its due date; nil if undated, done, or not yet due.
---- ISO dates compare correctly as strings, so the cheap test comes first.
-local function days_over(task)
-  if not task.due or not config.active[task.state] then
-    return nil
-  end
-  local now = today()
-  if task.due >= now then
-    return nil
-  end
-  local function stamp(iso)
-    local y, m, d = iso:match('^(%d%d%d%d)-(%d%d)-(%d%d)$')
-    -- midday, so a DST shift can't move the difference across a day boundary
-    return os.time({ year = tonumber(y), month = tonumber(m), day = tonumber(d), hour = 12 })
-  end
-  return math.floor(os.difftime(stamp(now), stamp(task.due)) / 86400)
-end
-
---- `- [ ] Title  !2026-08-20 (7d over)` — the rendering used by the views.
-local function render_task(task)
-  local over = days_over(task)
-  local due = task.due and ('  !' .. task.due) or ''
-  local late = over and (' (%dd over)'):format(over) or ''
-  return ('- [%s] %s%s%s'):format(MARK[task.state], task.title, due, late)
-end
-
-local function is_active(task)
-  return config.active[task.state] == true
-end
-
-local function owned_by(task, person)
-  for _, o in ipairs(task.owners) do
-    if o == person then
-      return true
-    end
-  end
-  return false
-end
-
-local function sort_tasks(tasks)
-  table.sort(tasks, function(a, b)
-    if (a.due ~= nil) ~= (b.due ~= nil) then
-      return a.due ~= nil -- dated work first
-    end
-    if a.due and b.due and a.due ~= b.due then
-      return a.due < b.due
-    end
-    return a.title < b.title
-  end)
-  return tasks
-end
-
---------------------------------------------------------------------------------
--- People
---------------------------------------------------------------------------------
-
-local function people_path(person)
-  return vim.fs.joinpath(config.root, config.people_dir, person:lower() .. '.md')
-end
-
---- Names discovered from people/*.md, plus anyone mentioned as an @owner.
-local function known_people()
-  local set = {}
-  local dir = vim.fs.joinpath(config.root, config.people_dir)
-  if uv.fs_stat(dir) then
-    for name, type_ in vim.fs.dir(dir) do
-      if type_ == 'file' and name:match('%.md$') then
-        set[name:gsub('%.md$', ''):lower()] = true
-      end
-    end
-  end
-  for _, task in ipairs(scan()) do
-    for _, o in ipairs(task.owners) do
-      set[o] = true
-    end
-  end
-  return vim.tbl_keys(set)
-end
-
-local function ensure_person_file(person)
-  local path = people_path(person)
-  if uv.fs_stat(path) then
-    return path
-  end
-  vim.fn.mkdir(vim.fs.dirname(path), 'p')
-  vim.fn.writefile({
-    '# ' .. person:sub(1, 1):upper() .. person:sub(2),
-    '',
-    '## ' .. config.tasks_heading,
-    '',
-    '## ' .. config.journal_heading,
-    '',
-  }, path)
-  return path
-end
-
---------------------------------------------------------------------------------
--- Highlighting
---------------------------------------------------------------------------------
-
-local ns = vim.api.nvim_create_namespace('team.nvim')
-
---- Fallbacks, so the plugin is legible under any colorscheme. `default = true`
---- means an explicit definition (bilgewaters has one) always wins.
-local function define_highlights()
-  local defaults = {
-    TeamOwner = 'Identifier',
-    TeamTag = 'Special',
-    TeamDue = 'Constant',
-    TeamOverdue = 'DiagnosticError',
-  }
-  for group, target in pairs(defaults) do
-    vim.api.nvim_set_hl(0, group, { link = target, default = true })
-  end
-end
-
---- Token positions within a task line, as {group, start_col, end_col} triples.
---- Byte offsets, 0-based, end exclusive — what extmarks want.
-local function tokens(line)
-  local task = parse_task(line)
-  if not task then
-    return {}
-  end
-  local out = {}
-  local function collect(pattern, group)
-    local from = 1
-    while true do
-      local s, e = line:match(pattern, from)
-      if not s then
-        return
-      end
-      out[#out + 1] = { group, s - 1, e - 1 }
-      from = e
-    end
-  end
-  collect('%s()@[%w%.%-_]+()', 'TeamOwner')
-  collect('%s()%+[%w%.%-_]+()', 'TeamTag')
-  collect('%s()!%d%d%d%d%-%d%d%-%d%d()', days_over(task) and 'TeamOverdue' or 'TeamDue')
-  collect('()%(%d+d over%)()', 'TeamOverdue')
-  return out
-end
-
---- Paint one line, 0-indexed.
-local function highlight_line(buf, row)
-  vim.api.nvim_buf_clear_namespace(buf, ns, row, row + 1)
-  local line = vim.api.nvim_buf_get_lines(buf, row, row + 1, false)[1]
-  if not line then
-    return
-  end
-  for _, tok in ipairs(tokens(line)) do
-    vim.api.nvim_buf_set_extmark(buf, ns, row, tok[2], {
-      end_col = tok[3],
-      hl_group = tok[1],
-    })
-  end
-end
-
---- Paint owners, tags and dates across `buf`.
-local function highlight_buf(buf)
-  if not vim.api.nvim_buf_is_valid(buf) then
-    return
-  end
-  vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  for i in ipairs(vim.api.nvim_buf_get_lines(buf, 0, -1, false)) do
-    highlight_line(buf, i - 1)
-  end
-end
-
---------------------------------------------------------------------------------
--- Output: quickfix and scratch buffers
---------------------------------------------------------------------------------
-
---- Window currently showing the scratch view `name`, or nil.
-local function scratch_win(name)
-  for _, win in ipairs(vim.api.nvim_list_wins()) do
-    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == name then
-      return win
-    end
-  end
-end
-
-local function to_quickfix(tasks, title)
-  -- toggle: same view already on screen closes it. A *different* view replaces
-  -- it, so :TeamMaybe over :TeamTasks switches rather than closing.
-  local qf = vim.fn.getqflist({ title = 0, winid = 0 })
-  if qf.winid ~= 0 and qf.title == title then
-    vim.cmd('cclose')
-    return
-  end
-  if #tasks == 0 then
-    vim.notify('team.nvim: nothing to show — ' .. title, vim.log.levels.INFO)
-    return
-  end
-  local items = {}
-  for _, t in ipairs(tasks) do
-    local prefix = t.state ~= 'open' and ('[%s] '):format(t.state) or ''
-    local due = t.due and (' (due ' .. t.due .. ')') or ''
-    items[#items + 1] = {
-      filename = t.path,
-      lnum = t.lnum,
-      text = prefix .. t.title .. due,
-    }
-  end
-  vim.fn.setqflist({}, ' ', { title = title, items = items })
-  vim.cmd('botright copen')
-end
-
---- Open `path` in the current window, or focus a window already showing it.
---- Plain `:edit` would re-render a file that's already on screen, and fails
---- outright (E37) when that buffer has unwritten changes.
 --- Loaded buffer for `path`, or nil. Compares resolved paths: a buffer opened
 --- through a symlinked directory carries the resolved name, which won't match
 --- `path` textually.
@@ -433,20 +103,324 @@ local function lines_of(path)
   return read_lines(path)
 end
 
-local function open_file(path)
+--- Replace `path` with `lines`, going through a loaded buffer when there is one
+--- — writing the file behind an open buffer would either be clobbered by the
+--- next `:w` or set off E211.
+---@return boolean unsaved true if the change is sitting in a modified buffer
+local function write_lines(path, lines)
   local buf = buf_for(path)
+  if not buf then
+    vim.fn.writefile(lines, path)
+    return false
+  end
+  local dirty = vim.bo[buf].modified
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  if dirty then
+    -- their unwritten edits are in there too; saving is theirs to do
+    return true
+  end
+  vim.api.nvim_buf_call(buf, function()
+    vim.cmd('silent noautocmd write')
+  end)
+  return false
+end
+
+--------------------------------------------------------------------------------
+-- Parsing
+--------------------------------------------------------------------------------
+
+--- Parse one person's file.
+---
+--- Items are `- yyyymmdd text`, with the date optional so a line you typed by
+--- hand still counts. Journal entries carry their body lines for the panel, and
+--- `last` — the final line with anything on it, which is where the next note
+--- goes.
+---@param lines string[]
+---@return table lists  agenda|waiting|owe -> { {lnum, date, text} }
+---@return table entries  journal entries in file order: { {lnum, date, last, lines} }
+---@return table heads  section key -> {lnum, last}, where `last` is its final item
+local function parse_person(lines)
+  local lists, entries, heads = {}, {}, {}
+  for _, key in ipairs(LISTS) do
+    lists[key] = {}
+  end
+
+  local by_heading = {}
+  for key, heading in pairs(config.headings) do
+    by_heading[vim.trim(heading):lower()] = key
+  end
+
+  local current, entry
+  for lnum, line in ipairs(lines) do
+    local h2 = line:match('^##%s+(.+)$')
+    local h3 = line:match('^###%s+(.+)$')
+    if h2 then
+      current, entry = by_heading[vim.trim(h2):lower()], nil
+      if current then
+        heads[current] = { lnum = lnum }
+      end
+    elseif h3 and current == 'journal' then
+      entry = { lnum = lnum, date = vim.trim(h3), last = lnum, lines = {} }
+      entries[#entries + 1] = entry
+    elseif entry then
+      entry.lines[#entry.lines + 1] = line
+      if vim.trim(line) ~= '' then
+        entry.last = lnum
+      end
+    elseif current and lists[current] then
+      local date, text = line:match('^%s*[-*]%s+(%d%d%d%d%d%d%d%d)%s+(.+)$')
+      if not date then
+        text = line:match('^%s*[-*]%s+(.+)$')
+      end
+      if text and vim.trim(text) ~= '' then
+        local list = lists[current]
+        list[#list + 1] = { lnum = lnum, date = date, text = vim.trim(text) }
+        heads[current].last = lnum
+      end
+    end
+  end
+
+  return lists, entries, heads
+end
+
+--------------------------------------------------------------------------------
+-- People
+--------------------------------------------------------------------------------
+
+--- The name a person's notes are keyed on, and so the name of their file:
+--- lowercase, with spaces hyphenated. Empty when there's nothing usable in it.
+local function person_key(name)
+  return (vim.trim(name or ''):lower():gsub('%s+', '-'))
+end
+
+local function people_path(person)
+  return vim.fs.joinpath(config.root, config.people_dir, person_key(person) .. '.md')
+end
+
+--- Everyone with a file, sorted, so the pickers don't reshuffle between calls.
+local function known_people()
+  local names = {}
+  local dir = vim.fs.joinpath(config.root, config.people_dir)
+  if uv.fs_stat(dir) then
+    for name, type_ in vim.fs.dir(dir) do
+      if type_ == 'file' and name:match('%.md$') then
+        names[#names + 1] = name:gsub('%.md$', ''):lower()
+      end
+    end
+  end
+  table.sort(names)
+  return names
+end
+
+local function ensure_person_file(person)
+  local path = people_path(person)
+  if uv.fs_stat(path) then
+    return path
+  end
+  -- 'sue-perkins' is the key; 'Sue Perkins' is what you want to read
+  local title = (person:gsub('-', ' '):gsub('%S+', function(word)
+    return word:sub(1, 1):upper() .. word:sub(2)
+  end))
+  local lines = { '# ' .. title, '' }
+  for _, key in ipairs(LISTS) do
+    vim.list_extend(lines, { '## ' .. config.headings[key], '' })
+  end
+  vim.list_extend(lines, { '## ' .. config.headings.journal, '' })
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  vim.fn.writefile(lines, path)
+  return path
+end
+
+local NEW_PERSON = '+ new person'
+
+--- Choose a person: anyone already known, or a name typed in. Starting from an
+--- empty notes tree there is nobody to list, so this goes straight to the
+--- prompt — otherwise the very first 1:1 would have no way in.
+local function pick_person(prompt, cb)
+  local function ask()
+    vim.ui.input({ prompt = 'New person: ' }, function(name)
+      local person = person_key(name)
+      if person == '' then
+        return -- cancelled, or nothing but whitespace
+      end
+      if person:find('[/\\]') then
+        vim.notify(('team.nvim: not a usable name: %q'):format(name), vim.log.levels.ERROR)
+        return
+      end
+      cb(person)
+    end)
+  end
+
+  local people = known_people()
+  if #people == 0 then
+    return ask()
+  end
+  people[#people + 1] = NEW_PERSON
+  vim.ui.select(people, { prompt = prompt }, function(choice)
+    if choice == NEW_PERSON then
+      ask()
+    elseif choice then
+      cb(choice)
+    end
+  end)
+end
+
+--------------------------------------------------------------------------------
+-- Writing
+--------------------------------------------------------------------------------
+
+--- Make sure `lines` has today's journal entry, adding the heading too if the
+--- file predates it.
+---@return string[] lines, integer last  the entry's final line — where a note goes
+local function ensure_today(lines)
+  local _, entries, heads = parse_person(lines)
+  local now = today()
+  for _, e in ipairs(entries) do
+    if e.date == now then
+      return lines, e.last
+    end
+  end
+
+  local at = heads.journal and heads.journal.lnum
+  if not at then
+    vim.list_extend(lines, { '', '## ' .. config.headings.journal })
+    at = #lines
+  end
+  table.insert(lines, at + 1, '')
+  table.insert(lines, at + 2, '### ' .. now)
+  return lines, at + 2
+end
+
+--- Append `text` to one of a person's lists, stamped with today.
+local function add_item(person, key, text)
+  local path = ensure_person_file(person)
+  local lines = lines_of(path)
+  local _, _, heads = parse_person(lines)
+  local item = ('- %s %s'):format(today(), text)
+
+  local head = heads[key]
+  if head then
+    table.insert(lines, (head.last or head.lnum) + 1, item)
+  else
+    -- section missing: put it above the journal, where the template has it
+    local block = { '## ' .. config.headings[key], item, '' }
+    local at = heads.journal and heads.journal.lnum - 1 or #lines
+    for i, l in ipairs(block) do
+      table.insert(lines, at + i, l)
+    end
+  end
+
+  local unsaved = write_lines(path, lines)
+  local note = unsaved and ' (buffer unsaved)' or ''
+  vim.notify(('team.nvim: %s — %s%s'):format(config.headings[key], person, note))
+end
+
+--------------------------------------------------------------------------------
+-- Highlighting
+--------------------------------------------------------------------------------
+
+local ns = vim.api.nvim_create_namespace('team.nvim')
+
+--- Fallbacks, so the plugin is legible under any colorscheme. `default = true`
+--- means an explicit definition (bilgewaters has one) always wins.
+local function define_highlights()
+  local defaults = {
+    TeamDate = 'Comment',
+    TeamStale = 'DiagnosticWarn',
+    TeamTag = 'Special',
+  }
+  for group, target in pairs(defaults) do
+    vim.api.nvim_set_hl(0, group, { link = target, default = true })
+  end
+end
+
+--- Paint rows [first, last) — 0-indexed, `last` exclusive. Notes files are left
+--- to the markdown syntax; only the views are ours to colour. Positions come
+--- from `()` captures: 1-based and inclusive, where extmarks want 0-based and
+--- exclusive.
+local function highlight(buf, first, last)
+  if not vim.api.nvim_buf_is_valid(buf) then
+    return
+  end
+  vim.api.nvim_buf_clear_namespace(buf, ns, first, last)
+  for i, line in ipairs(vim.api.nvim_buf_get_lines(buf, first, last, false)) do
+    local row = first + i - 1
+    local function mark(group, from, to)
+      if from and to > from then
+        vim.api.nvim_buf_set_extmark(buf, ns, row, from - 1, {
+          end_col = to - 1,
+          hl_group = group,
+        })
+      end
+    end
+
+    local at = 1
+    while true do
+      local s, e = line:match('%s()%+[%w%.%-_/]+()', at)
+      if not s then
+        break
+      end
+      mark('TeamTag', s, e)
+      at = e
+    end
+
+    -- `(12d)`: how long an item has been sitting
+    local s, days, e = line:match('%s()%((%d+)d%)()')
+    mark(tonumber(days or -1) >= config.stale_days and 'TeamStale' or 'TeamDate', s, e)
+
+    -- `last 1:1 14d ago`
+    local ss, since, se = line:match('%s()(%d+)d ago()')
+    mark(tonumber(since or -1) >= config.cadence_days and 'TeamStale' or 'TeamDate', ss, se)
+  end
+end
+
+--------------------------------------------------------------------------------
+-- Views
+--------------------------------------------------------------------------------
+
+--- Window currently showing the scratch view `name`, or nil.
+local function scratch_win(name)
+  for _, win in ipairs(vim.api.nvim_list_wins()) do
+    if vim.api.nvim_buf_get_name(vim.api.nvim_win_get_buf(win)) == name then
+      return win
+    end
+  end
+end
+
+--- Open `path` in the current window, or focus a window already showing it.
+--- Plain `:edit` would re-render a file that's already on screen, and fails
+--- outright (E37) when that buffer has unwritten changes.
+---
+--- Every file this plugin opens is one of its own notes files, so this is also
+--- where they get set up for typing in.
+local function open_file(path)
+  local buf, at = buf_for(path), nil
   if buf then
     for _, win in ipairs(vim.api.nvim_list_wins()) do
       if vim.api.nvim_win_get_buf(win) == buf then
-        vim.api.nvim_set_current_win(win)
-        return buf
+        at = win
+        break
       end
     end
-    vim.api.nvim_win_set_buf(0, buf)
-    return buf
+    if at then
+      vim.api.nvim_set_current_win(at)
+    else
+      vim.api.nvim_win_set_buf(0, buf)
+    end
+  else
+    vim.cmd('edit ' .. vim.fn.fnameescape(path))
+    buf = vim.api.nvim_get_current_buf()
   end
-  vim.cmd('edit ' .. vim.fn.fnameescape(path))
-  return vim.api.nvim_get_current_buf()
+
+  -- 'complete' scans other windows and every loaded *and unloaded* buffer by
+  -- default. With completion that triggers as you type (mini.completion falls
+  -- back to <C-n> where there's no LSP) that prints "Scanning..." and repaints
+  -- the cmdline on every keystroke — a flicker you can see. These are prose
+  -- files: the buffer you're in is enough.
+  if config.quiet_completion then
+    vim.bo[buf].complete = '.'
+  end
+  return buf
 end
 
 --- Open views, by scratch buffer name -> render function. Kept so a view can be
@@ -456,6 +430,34 @@ local views = {}
 --- Jump tables, by buffer. Held outside the `<CR>` mapping so a redraw can
 --- swap in fresh line numbers without re-creating the mapping.
 local jump_tables = {}
+
+--- What a window was showing before a view took it over, by window id, so `q`
+--- can put it back — buffer and cursor both.
+local restore = {}
+
+--- Give `win` its previous buffer back, or close it if the view opened its own
+--- window. `bufhidden = 'wipe'` on the scratch buffer does the teardown.
+local function close_view(name, win)
+  views[name] = nil
+  local prev = restore[win]
+  restore[win] = nil
+  if not prev then
+    vim.api.nvim_win_close(win, false)
+    return
+  end
+  if vim.api.nvim_buf_is_valid(prev.buf) then
+    vim.api.nvim_win_set_buf(win, prev.buf)
+    vim.api.nvim_win_call(win, function()
+      vim.fn.winrestview(prev.view)
+    end)
+  else
+    -- whatever was here has been closed since; an empty buffer beats closing a
+    -- window the user didn't ask us to open
+    vim.api.nvim_win_call(win, function()
+      vim.cmd('enew')
+    end)
+  end
+end
 
 --- Write `lines` into the scratch buffer shown in `win`, preserving the cursor
 --- and the read-only flag.
@@ -468,7 +470,7 @@ local function paint(win, buf, lines, jumps)
   vim.api.nvim_win_call(win, function()
     vim.fn.winrestview(view)
   end)
-  highlight_buf(buf)
+  highlight(buf, 0, vim.api.nvim_buf_line_count(buf))
 end
 
 --- Redraw every open view. Touches no windows, so it never steals focus.
@@ -486,11 +488,14 @@ end
 --- Show a scratch view. `render` returns `lines, jumps`, where `jumps` maps
 --- buffer lnum -> {path, lnum}; it is kept so the view can be redrawn later.
 --- Calling this for a view already on screen toggles it closed.
-local function scratch(name, render)
+---
+--- `inplace` takes over the current window instead of opening a split, and `q`
+--- goes back to what was there — the lists read as somewhere you visit, where
+--- the 1:1 panel is something you keep beside the notes you're typing.
+local function scratch(name, render, inplace)
   local open = scratch_win(name)
   if open then
-    views[name] = nil
-    vim.api.nvim_win_close(open, false)
+    close_view(name, open)
     return nil
   end
   views[name] = render
@@ -511,171 +516,134 @@ local function scratch(name, render)
   pcall(vim.keymap.del, 'n', '<CR>', { buffer = buf })
   vim.keymap.set('n', '<CR>', function()
     local target = (jump_tables[buf] or {})[vim.fn.line('.')]
-    if target then
-      vim.cmd('wincmd p')
-      open_file(target.path)
-      vim.api.nvim_win_set_cursor(0, { target.lnum, 0 })
+    if not target then
+      return
     end
-  end, { buffer = buf, desc = 'Jump to task' })
-  vim.keymap.set('n', 'q', '<cmd>close<CR>', { buffer = buf })
-  highlight_buf(buf)
+    if inplace then
+      -- jumping is leaving on purpose: drop the way back rather than have `q`
+      -- in the file you landed in mean something
+      local win = vim.api.nvim_get_current_win()
+      views[name], restore[win] = nil, nil
+    else
+      vim.cmd('wincmd p')
+    end
+    open_file(target.path)
+    vim.api.nvim_win_set_cursor(0, { target.lnum, 0 })
+  end, { buffer = buf, desc = 'Jump to line' })
+  vim.keymap.set('n', 'q', function()
+    close_view(name, vim.api.nvim_get_current_win())
+  end, { buffer = buf, desc = 'Close view' })
+  highlight(buf, 0, #lines)
 
-  -- Open the split *with* the buffer already in it. Going via `:vsplit` would
-  -- clone the current file into the new window and render it, then immediately
-  -- replace it — one wasted repaint of whatever you were looking at.
-  vim.api.nvim_open_win(buf, true, {
-    win = 0,
-    split = vim.o.splitright and 'right' or 'left',
-  })
+  if inplace then
+    local win = vim.api.nvim_get_current_win()
+    restore[win] = { buf = vim.api.nvim_win_get_buf(win), view = vim.fn.winsaveview() }
+    vim.api.nvim_win_set_buf(win, buf)
+  else
+    -- Open the split *with* the buffer already in it. Going via `:vsplit` would
+    -- clone the current file into the new window and render it, then immediately
+    -- replace it — one wasted repaint of whatever you were looking at.
+    vim.api.nvim_open_win(buf, true, {
+      win = 0,
+      split = vim.o.splitright and 'right' or 'left',
+    })
+  end
   return buf
+end
+
+--------------------------------------------------------------------------------
+-- Rendering
+--------------------------------------------------------------------------------
+
+--- Longest first: whatever has been sitting there the longest is what you've
+--- most likely stopped noticing. Undated items sort last.
+local function by_age(items)
+  table.sort(items, function(a, b)
+    local aa, ba = days_ago(a.date) or -1, days_ago(b.date) or -1
+    if aa ~= ba then
+      return aa > ba
+    end
+    return a.text < b.text
+  end)
+  return items
+end
+
+local function render_item(item, label)
+  local age = days_ago(item.date)
+  return ('- %s%s%s'):format(
+    label and (label .. ': ') or '',
+    item.text,
+    age and ('  (%dd)'):format(age) or ''
+  )
 end
 
 --------------------------------------------------------------------------------
 -- Commands
 --------------------------------------------------------------------------------
 
-function M.tasks(person)
-  local out = {}
-  for _, t in ipairs(scan()) do
-    if is_active(t) and (not person or owned_by(t, person:lower())) then
-      out[#out + 1] = t
-    end
-  end
-  to_quickfix(sort_tasks(out), person and ('Tasks — ' .. person) or 'Open tasks')
+--- Notes under root, where the mappings mean something.
+local function under_root(path)
+  local root = uv.fs_realpath(config.root)
+  return root ~= nil and vim.startswith(uv.fs_realpath(path) or path, root .. '/')
 end
 
-function M.unowned()
-  local out = {}
-  for _, t in ipairs(scan()) do
-    if is_active(t) and #t.owners == 0 then
-      out[#out + 1] = t
-    end
-  end
-  to_quickfix(sort_tasks(out), 'Unowned tasks')
-end
-
---- Everything past its due date, soonest-overdue last.
-function M.overdue(person)
-  local out = {}
-  for _, t in ipairs(scan()) do
-    if days_over(t) and (not person or owned_by(t, person:lower())) then
-      out[#out + 1] = t
-    end
-  end
-  to_quickfix(sort_tasks(out), person and ('Overdue — ' .. person) or 'Overdue tasks')
-end
-
---- Tasks parked as `[?]` — the someday pile, kept out of the default views.
-function M.maybe(person)
-  local out = {}
-  for _, t in ipairs(scan()) do
-    if t.state == 'maybe' and (not person or owned_by(t, person:lower())) then
-      out[#out + 1] = t
-    end
-  end
-  to_quickfix(sort_tasks(out), person and ('Maybe — ' .. person) or 'Maybe tasks')
-end
-
---- The 1:1 side panel: their open tasks, then what was said last time.
+--- The 1:1 side panel: what to raise, what's outstanding both ways, then what
+--- was said last time.
 local function panel_lines(person)
-  local out = {}
-  for _, t in ipairs(scan()) do
-    if is_active(t) and owned_by(t, person) then
-      out[#out + 1] = t
+  local path = people_path(person)
+  local lists, entries = parse_person(lines_of(path))
+
+  -- the newest entry that isn't today's: by the time the panel renders,
+  -- `one_on_one` has already created today's, and "0d ago" tells you nothing
+  local last
+  for _, e in ipairs(entries) do
+    if e.date ~= today() then
+      last = e
+      break
     end
   end
-  sort_tasks(out)
-
-  local panel, jumps = { '# ' .. person, '' }, {}
-
-  -- overdue is pulled out of the open list rather than repeated above it, so
-  -- every task appears exactly once
-  local late, rest = {}, {}
-  for _, t in ipairs(out) do
-    table.insert(days_over(t) and late or rest, t)
+  local panel = { '# ' .. person }
+  if last then
+    local seen = days_ago(last.date)
+    panel[#panel + 1] = ('_last 1:1 %s%s_'):format(
+      last.date,
+      seen and (', %dd ago'):format(seen) or ''
+    )
+  else
+    panel[#panel + 1] = '_first 1:1_'
   end
+  panel[#panel + 1] = ''
 
-  local function section(title, list)
-    if #list == 0 then
-      return
-    end
-    panel[#panel + 1] = ('## %s (%d)'):format(title, #list)
-    for _, t in ipairs(list) do
-      panel[#panel + 1] = render_task(t)
-      jumps[#panel] = { path = t.path, lnum = t.lnum }
-    end
-    panel[#panel + 1] = ''
-  end
-
-  section('Overdue', late)
-  section('Open', rest)
-
-  -- previous 1:1 entry, for continuity
-  local fresh = lines_of(people_path(person))
-  local seen, in_journal = 0, false
-  for i = 1, #fresh do
-    local h2, h3 = fresh[i]:match('^##%s+(.+)$'), fresh[i]:match('^###%s+(.+)$')
-    if h2 and not fresh[i]:match('^###') then
-      if in_journal then break end
-      in_journal = h2:find(config.journal_heading, 1, true) ~= nil
-    elseif in_journal and h3 then
-      seen = seen + 1
-      if seen > 2 then break end
-      -- entry 1 is the one we just created for today; entry 2 is "last time"
-      if seen == 2 then
-        panel[#panel + 1] = '## Last time — ' .. h3
+  local jumps = {}
+  for _, key in ipairs(LISTS) do
+    local items = by_age(lists[key])
+    if #items > 0 then
+      panel[#panel + 1] = ('## %s (%d)'):format(config.headings[key], #items)
+      for _, item in ipairs(items) do
+        panel[#panel + 1] = render_item(item)
+        jumps[#panel] = { path = path, lnum = item.lnum }
       end
-    elseif in_journal and seen == 2 then
-      panel[#panel + 1] = fresh[i]
+      panel[#panel + 1] = ''
+    end
+  end
+
+  if last then
+    panel[#panel + 1] = '## Last time — ' .. last.date
+    for _, line in ipairs(last.lines) do
+      panel[#panel + 1] = line
     end
   end
 
   return panel, jumps
 end
 
-local function board_lines()
-  local by_owner, unowned = {}, {}
-  for _, t in ipairs(scan()) do
-    if is_active(t) then
-      if #t.owners == 0 then
-        unowned[#unowned + 1] = t
-      end
-      for _, o in ipairs(t.owners) do
-        by_owner[o] = by_owner[o] or {}
-        table.insert(by_owner[o], t)
-      end
-    end
-  end
-
-  local names = vim.tbl_keys(by_owner)
-  table.sort(names)
-  if #unowned > 0 then
-    names[#names + 1] = 'unowned'
-    by_owner.unowned = unowned
-  end
-
-  local lines, jumps = { '# Board — ' .. os.date('%Y-%m-%d'), '' }, {}
-  for _, name in ipairs(names) do
-    local list = sort_tasks(by_owner[name])
-    lines[#lines + 1] = ('## %s (%d)'):format(name, #list)
-    for _, t in ipairs(list) do
-      lines[#lines + 1] = render_task(t)
-      jumps[#lines] = { path = t.path, lnum = t.lnum }
-    end
-    lines[#lines + 1] = ''
-  end
-
-  return lines, jumps
-end
-
-function M.board()
-  scratch('team://board', board_lines)
-end
-
---- 1:1 prep: open the person's file at a fresh dated entry, with their open
---- tasks in a side buffer.
+--- The 1:1 itself: their file, at today's entry, with the panel beside it.
 function M.one_on_one(person)
-  person = person:lower()
+  person = person_key(person)
+  if person == '' then
+    vim.notify('team.nvim: who?', vim.log.levels.WARN)
+    return
+  end
 
   -- toggle off before doing any work: no point re-opening the file and adding a
   -- dated entry just to close the panel again
@@ -686,45 +654,17 @@ function M.one_on_one(person)
   end
 
   local path = ensure_person_file(person)
-
   local buf = open_file(path)
-  local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
-  local today = os.date('%Y-%m-%d')
 
-  -- find the journal heading
-  local heading_at
-  for i, l in ipairs(lines) do
-    local h2 = l:match('^##%s+(.+)$')
-    if h2 and h2:find(config.journal_heading, 1, true) then
-      heading_at = i
-      break
-    end
+  local lines, last = ensure_today(vim.api.nvim_buf_get_lines(buf, 0, -1, false))
+  -- a fresh entry gets an empty bullet to type into; an existing one is left
+  -- exactly as you left it
+  if vim.trim(lines[last]):match('^###') then
+    table.insert(lines, last + 1, '- ')
+    last = last + 1
   end
-  if not heading_at then
-    vim.api.nvim_buf_set_lines(buf, -1, -1, false, { '', '## ' .. config.journal_heading, '' })
-    heading_at = #vim.api.nvim_buf_get_lines(buf, 0, -1, false) - 1
-  end
-
-  -- today's entry already there? jump to it rather than adding a second one
-  local existing
-  for i = heading_at + 1, #lines do
-    local h3 = lines[i]:match('^###%s+(.+)$')
-    if h3 then
-      if vim.trim(h3) == today then
-        existing = i
-      end
-      break
-    end
-  end
-
-  local cursor
-  if existing then
-    cursor = existing + 1
-  else
-    vim.api.nvim_buf_set_lines(buf, heading_at, heading_at, false, { '', '### ' .. today, '- ' })
-    cursor = heading_at + 3
-  end
-  vim.api.nvim_win_set_cursor(0, { cursor, #(vim.fn.getline(cursor)) })
+  vim.api.nvim_buf_set_lines(buf, 0, -1, false, lines)
+  vim.api.nvim_win_set_cursor(0, { last, #lines[last] })
 
   scratch('team://' .. person, function()
     return panel_lines(person)
@@ -732,45 +672,225 @@ function M.one_on_one(person)
   vim.cmd('wincmd p')
 end
 
-
---- Prompt for a task and append it under a person's Tasks heading.
-function M.capture()
-  vim.ui.select(known_people(), { prompt = 'Owner: ' }, function(person)
-    if not person then
-      return
-    end
-    vim.ui.input({ prompt = 'Task: ' }, function(text)
-      if not text or text == '' then
+--- Add to one of a person's lists.
+function M.add(key)
+  key = key or 'agenda'
+  if not config.headings[key] or key == 'journal' then
+    vim.notify(('team.nvim: no such list: %q'):format(key), vim.log.levels.ERROR)
+    return
+  end
+  pick_person(config.headings[key] .. ' for: ', function(person)
+    vim.ui.input({ prompt = config.headings[key] .. ': ' }, function(text)
+      if not text or vim.trim(text) == '' then
         return
       end
-      local path = ensure_person_file(person)
-      local lines = read_lines(path)
-      local at = #lines
-      for i, l in ipairs(lines) do
-        local h2 = l:match('^##%s+(.+)$')
-        if h2 and h2:find(config.tasks_heading, 1, true) then
-          at = i
-          break
-        end
-      end
-      table.insert(lines, at + 1, ('- [ ] %s @%s'):format(text, person))
-      vim.fn.writefile(lines, path)
-      vim.notify(('team.nvim: assigned to %s'):format(person))
+      add_item(person, key, vim.trim(text))
+      refresh_views()
     end)
   end)
 end
 
---- Cycle the checkbox on the current line: open -> done -> waiting -> open.
-function M.cycle()
-  local line = vim.api.nvim_get_current_line()
-  local mark = line:match('^%s*[-*]%s+%[(.)%]')
-  if not mark or not STATE[mark] then
+--- Move the item under the cursor into today's 1:1 entry — raising something is
+--- what takes it off the list, and the note is the record that you did.
+function M.resolve()
+  local path = vim.api.nvim_buf_get_name(0)
+  if not under_root(path) then
+    vim.notify('team.nvim: not a notes file', vim.log.levels.WARN)
     return
   end
-  local next_mark = ({ open = 'x', done = '>', waiting = ' ', dropped = ' ', maybe = ' ' })[STATE[mark]]
-  vim.api.nvim_set_current_line(
-    (line:gsub('%[' .. vim.pesc(mark) .. '%]', '[' .. next_mark .. ']', 1))
+  local lnum = vim.fn.line('.')
+  local lines = vim.api.nvim_buf_get_lines(0, 0, -1, false)
+  local lists = parse_person(lines)
+
+  local found, from
+  for _, key in ipairs(LISTS) do
+    for _, item in ipairs(lists[key]) do
+      if item.lnum == lnum then
+        found, from = item, key
+      end
+    end
+  end
+  if not found then
+    vim.notify('team.nvim: no agenda item under the cursor', vim.log.levels.WARN)
+    return
+  end
+
+  -- provenance is the point for the two waiting lists: "since when" is half of
+  -- what you'd want to remember about it
+  local note = ('- %s'):format(found.text)
+  if from ~= 'agenda' and found.date then
+    note = ('%s (%s since %s)'):format(note, config.headings[from]:lower(), found.date)
+  end
+
+  table.remove(lines, found.lnum)
+  local last
+  lines, last = ensure_today(lines)
+  table.insert(lines, last + 1, note)
+
+  vim.api.nvim_buf_set_lines(0, 0, -1, false, lines)
+  vim.api.nvim_win_set_cursor(0, { last + 1, #note })
+  refresh_views()
+end
+
+--- The whole team on one screen: who you haven't sat down with lately, and
+--- what's open with each of them, both directions.
+local function team_lines()
+  local rows = {}
+  for _, person in ipairs(known_people()) do
+    local path = people_path(person)
+    local lists, entries = parse_person(lines_of(path))
+    rows[#rows + 1] = {
+      person = person,
+      path = path,
+      seen = entries[1] and days_ago(entries[1].date),
+      lists = lists,
+    }
+  end
+  -- longest since you last sat down together, first; never met beats any number
+  -- of days
+  table.sort(rows, function(a, b)
+    if (a.seen == nil) ~= (b.seen == nil) then
+      return a.seen == nil
+    end
+    if a.seen ~= b.seen then
+      return a.seen > b.seen
+    end
+    return a.person < b.person
+  end)
+
+  local lines, jumps = { '# Team — ' .. today(), '' }, {}
+  for _, row in ipairs(rows) do
+    lines[#lines + 1] = ('## %s — %s'):format(
+      row.person,
+      row.seen and ('last 1:1 %dd ago'):format(row.seen) or 'no 1:1 yet'
+    )
+    jumps[#lines] = { path = row.path, lnum = 1 }
+    for _, key in ipairs(LISTS) do
+      for _, item in ipairs(by_age(row.lists[key])) do
+        lines[#lines + 1] = render_item(item, key)
+        jumps[#lines] = { path = row.path, lnum = item.lnum }
+      end
+    end
+    lines[#lines + 1] = ''
+  end
+  if #rows == 0 then
+    lines[#lines + 1] = '_nobody yet — :TeamAdd or :Team11 to start_'
+  end
+  return lines, jumps
+end
+
+function M.team()
+  scratch('team://team', team_lines, true)
+end
+
+--- `<root>/standups/2026/09/03.md`
+local function standup_path(date)
+  return vim.fs.joinpath(
+    config.root,
+    config.standups_dir,
+    date:sub(1, 4),
+    date:sub(5, 6),
+    date:sub(7, 8) .. '.md'
   )
+end
+
+--- The newest standup before `date`, or nil. Walks the tree rather than
+--- stepping back a day: on a Monday the last one is Friday's, and a bank
+--- holiday shouldn't leave you looking at an empty panel.
+local function previous_standup(date)
+  local dir = vim.fs.joinpath(config.root, config.standups_dir)
+  if not uv.fs_stat(dir) then
+    return nil
+  end
+  local best
+  for name, type_ in vim.fs.dir(dir, { depth = 3 }) do
+    local y, m, d = name:match('^(%d%d%d%d)/(%d%d)/(%d%d)%.md$')
+    if type_ == 'file' and y then
+      local found = y .. m .. d
+      if found < date and (not best or found > best) then
+        best = found
+      end
+    end
+  end
+  return best
+end
+
+local function standup_people()
+  local skip = {}
+  for _, name in ipairs(config.standup_exclude) do
+    skip[person_key(name)] = true
+  end
+  return vim.tbl_filter(function(person)
+    return not skip[person]
+  end, known_people())
+end
+
+--- Left alone if it already exists, so revisiting today's standup never
+--- rewrites what you've typed — which does mean somebody added to the team
+--- today won't appear until tomorrow.
+---@return string path, boolean created
+local function ensure_standup_file(date)
+  local path = standup_path(date)
+  if uv.fs_stat(path) then
+    return path, false
+  end
+  local lines = { '# ' .. date, '' }
+  for _, person in ipairs(standup_people()) do
+    vim.list_extend(lines, { '## ' .. person, '' })
+    for _, section in ipairs(config.standup_sections) do
+      vim.list_extend(lines, { '### ' .. section, '', '' })
+    end
+  end
+  vim.fn.mkdir(vim.fs.dirname(path), 'p')
+  vim.fn.writefile(lines, path)
+  return path, true
+end
+
+--- The previous standup, verbatim, for the read-only panel. Its own date
+--- heading is replaced so two standups side by side can't be confused.
+local function standup_panel(date)
+  local path = standup_path(date)
+  local source = lines_of(path)
+  local lines, jumps = { '# Last standup — ' .. date }, {}
+  local from = source[1] and source[1]:match('^#%s') and 2 or 1
+  for i = from, #source do
+    lines[#lines + 1] = source[i]
+    jumps[#lines] = { path = path, lnum = i }
+  end
+  return lines, jumps
+end
+
+--- Today's standup, open for writing, with the last one beside it.
+function M.standup()
+  local name = 'team://standup'
+  local open = scratch_win(name)
+  if open then
+    vim.api.nvim_win_close(open, false)
+    return
+  end
+
+  local date = today()
+  local path, created = ensure_standup_file(date)
+  local buf = open_file(path)
+  if created then
+    -- start under the first person's first section, where you'd type anyway
+    local lines = vim.api.nvim_buf_get_lines(buf, 0, -1, false)
+    for i, line in ipairs(lines) do
+      if line:match('^###%s') then
+        vim.api.nvim_win_set_cursor(0, { math.min(i + 1, #lines), 0 })
+        break
+      end
+    end
+  end
+
+  local prev = previous_standup(date)
+  if not prev then
+    return
+  end
+  scratch(name, function()
+    return standup_panel(prev)
+  end)
+  vim.cmd('wincmd p')
 end
 
 --------------------------------------------------------------------------------
@@ -778,45 +898,49 @@ end
 --------------------------------------------------------------------------------
 
 function M.setup(opts)
-  config = vim.tbl_deep_extend('force', config, opts or {})
+  opts = opts or {}
+  config = vim.tbl_deep_extend('force', config, opts)
+  for _, key in ipairs({ 'standup_sections', 'standup_exclude' }) do
+    config[key] = opts[key] or config[key]
+  end
   config.root = vim.fn.expand(config.root)
-  warned_missing_root = false
-  ignore_matchers = build_ignores(config.ignore)
 
-  local function complete()
-    return known_people()
+  local function complete(lead)
+    return vim.tbl_filter(function(name)
+      return vim.startswith(name, lead:lower())
+    end, known_people())
   end
 
   local cmd = vim.api.nvim_create_user_command
-  cmd('TeamTasks', function(a)
-    M.tasks(a.args ~= '' and a.args or nil)
-  end, { nargs = '?', complete = complete })
-  cmd('TeamBoard', M.board, {})
-  cmd('TeamUnowned', M.unowned, {})
-  cmd('TeamOverdue', function(a)
-    M.overdue(a.args ~= '' and a.args or nil)
-  end, { nargs = '?', complete = complete })
-  cmd('TeamMaybe', function(a)
-    M.maybe(a.args ~= '' and a.args or nil)
-  end, { nargs = '?', complete = complete })
-  cmd('TeamCapture', M.capture, {})
   cmd('Team11', function(a)
     if a.args ~= '' then
       return M.one_on_one(a.args)
     end
-    vim.ui.select(known_people(), { prompt = '1:1 with: ' }, function(p)
-      if p then
-        M.one_on_one(p)
-      end
-    end)
+    pick_person('1:1 with: ', M.one_on_one)
   end, { nargs = '?', complete = complete })
+  cmd('TeamAdd', function(a)
+    M.add(a.args ~= '' and a.args or nil)
+  end, {
+    nargs = '?',
+    complete = function(lead)
+      return vim.tbl_filter(function(key)
+        return vim.startswith(key, lead:lower())
+      end, LISTS)
+    end,
+  })
+  cmd('Team', M.team, {})
+  cmd('TeamStandup', M.standup, {})
+  cmd('TeamResolve', M.resolve, {})
 
-  vim.keymap.set('n', '<leader>tb', M.board, { desc = 'Team board' })
-  vim.keymap.set('n', '<leader>tt', function() M.tasks() end, { desc = 'Team tasks' })
-  vim.keymap.set('n', '<leader>t1', '<cmd>Team11<CR>', { desc = '1:1 prep' })
-  vim.keymap.set('n', '<leader>ta', M.capture, { desc = 'Add (capture) task' })
-  vim.keymap.set('n', '<leader>tm', function() M.maybe() end, { desc = 'Maybe tasks' })
-  vim.keymap.set('n', '<leader>to', function() M.overdue() end, { desc = 'Overdue tasks' })
+  vim.keymap.set('n', '<leader>tt', M.team, { desc = 'Team overview' })
+  vim.keymap.set('n', '<leader>ts', M.standup, { desc = 'Standup' })
+  vim.keymap.set('n', '<leader>t1', '<cmd>Team11<CR>', { desc = '1:1' })
+  vim.keymap.set('n', '<leader>tx', M.resolve, { desc = "Move item into today's entry" })
+  for key, map in pairs({ agenda = 'ta', waiting = 'tw', owe = 'to' }) do
+    vim.keymap.set('n', '<leader>' .. map, function()
+      M.add(key)
+    end, { desc = 'Add to ' .. config.headings[key] })
+  end
 
   local group = vim.api.nvim_create_augroup('team.nvim', { clear = true })
 
@@ -825,10 +949,7 @@ function M.setup(opts)
     group = group,
     pattern = '*.md',
     callback = function(ev)
-      local path = vim.api.nvim_buf_get_name(ev.buf)
-      local root = uv.fs_realpath(config.root)
-      path = uv.fs_realpath(path) or path
-      if root and vim.startswith(path, root .. '/') then
+      if under_root(vim.api.nvim_buf_get_name(ev.buf)) then
         refresh_views()
       end
     end,
@@ -840,42 +961,6 @@ function M.setup(opts)
     callback = define_highlights, -- `highlight clear` wipes them on every reload
   })
 
-  vim.api.nvim_create_autocmd('FileType', {
-    group = group,
-    pattern = 'markdown',
-    callback = function(ev)
-      vim.keymap.set('n', '<leader>tc', M.cycle, { buffer = ev.buf, desc = 'Cycle checkbox' })
-
-      -- only colour notes under root; other markdown is left alone
-      local path = vim.api.nvim_buf_get_name(ev.buf)
-      local root = uv.fs_realpath(config.root)
-      if not root or not vim.startswith(uv.fs_realpath(path) or path, root .. '/') then
-        return
-      end
-      if config.quiet_completion then
-        vim.bo[ev.buf].complete = '.'
-      end
-
-      highlight_buf(ev.buf)
-
-      -- While typing, repaint only the line under the cursor. Clearing and
-      -- re-marking the whole buffer on every keystroke is a redraw you can see.
-      vim.api.nvim_create_autocmd('TextChangedI', {
-        group = group,
-        buffer = ev.buf,
-        callback = function()
-          highlight_line(ev.buf, vim.api.nvim_win_get_cursor(0)[1] - 1)
-        end,
-      })
-      vim.api.nvim_create_autocmd({ 'TextChanged', 'InsertLeave' }, {
-        group = group,
-        buffer = ev.buf,
-        callback = function()
-          highlight_buf(ev.buf)
-        end,
-      })
-    end,
-  })
 end
 
 return M

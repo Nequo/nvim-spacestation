@@ -3,8 +3,6 @@ vim.g.maplocalleader = ','
 
 local opt = vim.opt
 
-vim.cmd[[ colorscheme bilgewaters ]]
-
 opt.shortmess = ''
 opt.shortmess = opt.shortmess + 'ct'
 opt.pumheight = 10
@@ -91,8 +89,10 @@ vim.pack.add {
   { src = gh 'nvim-treesitter/nvim-treesitter' },
   { src = gh 'stevearc/oil.nvim' },
   { src = gh 'nvim-mini/mini.nvim' },
-
 }
+-- 'auto' | 'light_parchment' | 'dark_ember' | 'dark_plum' | 'dark_forest'
+vim.g.dockside_mode = 'auto'
+vim.cmd.colorscheme 'dockside'
 local nts = require 'nvim-treesitter'
 local langs = { 'lua', 'rust', 'go', 'zig', 'yaml', 'swift' }
 
@@ -115,7 +115,7 @@ require 'plugins.oil'
 require 'plugins.mini'
 require('team').setup {
   root = '~/notes/team',
-  ignore = { '**/example.md' },
+  standup_exclude = { },
 }
 
 -- from https://github.com/hifanx/dotfiles/blob/master/nvim/.config/nvim/init.lua
