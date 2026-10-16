@@ -19,7 +19,7 @@ opt.completeopt = { 'menuone', 'noselect' }
 opt.termguicolors = true
 opt.showmode = false
 opt.showcmd = true
-opt.cmdheight = 1 -- Height of the command bar
+opt.cmdheight = 0
 opt.incsearch = true -- Makes search act like search in modern browsers
 opt.showmatch = true -- show matching brackets when text indicator is over them
 opt.number = true -- But show the actual number for the line we're on
@@ -71,12 +71,9 @@ require 'statusline'
 
 -- https://github.com/neovim/neovim/pull/27855
 require('vim._core.ui2').enable({
-  enable = true, -- Whether to enable or disable the UI.
-  msg = { -- Options related to the message module.
-    ---@type 'cmd'|'msg' Where to place regular messages, either in the
-    ---cmdline or in a separate ephemeral message window.
-    target = 'cmd',
-    timeout = 2000, -- Time a message is visible in the message window.
+  msg = {
+    targets = 'msg',
+    msg = { timeout = 3000 },
   },
 })
 

@@ -155,6 +155,17 @@ local function get_modified()
   return ""
 end
 
+local function recording_component()
+  local reg = vim.fn.reg_recording()
+  return reg ~= '' and (' %#MiniStatuslineModeReplace# @' .. reg .. ' %*') or ''
+end
+
+vim.api.nvim_create_autocmd({ 'RecordingEnter', 'RecordingLeave' }, {
+  group = vim.api.nvim_create_augroup('nequo/recording', { clear = true }),
+  callback = vim.schedule_wrap(function() vim.cmd.redrawstatus() end),
+  desc = 'Redraw statusline for macro recording indicator',
+})
+
 local function get_encoding()
   return vim.bo.fileencoding ~= "" and vim.bo.fileencoding or "utf-8"
 end
@@ -206,7 +217,7 @@ function M.statusline()
   local encoding = get_encoding()
   local position = get_position()
 
-  local left = mode_str .. ' %#StatusLine# ' .. filename .. modified .. diagnostics
+  local left = mode_str .. recording_component() .. ' %#StatusLine# ' .. filename .. modified .. diagnostics
   local right = lsp_status .. filetype .. '%#StatusLine#' .. separator .. encoding .. separator .. position .. ' ' .. scrollbar()
 
   return left .. "%=" .. right
