@@ -3,8 +3,7 @@ vim.g.maplocalleader = ','
 
 local opt = vim.opt
 
-opt.shortmess = ''
-opt.shortmess = opt.shortmess + 'ct'
+opt.shortmess:append 'ct'
 opt.pumheight = 10
 opt.laststatus = 3
 opt.winbar = '%= %m %f'
