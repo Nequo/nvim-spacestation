@@ -308,7 +308,7 @@ local function get_highlight_groups(c)
     markdownH6 = { fg = c.h6 },
     markdownCode = { fg = c.func, bg = c.bg_element },
     markdownCodeBlock = { fg = c.func },
-    markdownBlockquote = { fg = c.text_muted, italic = true },
+    markdownBlockquote = { fg = c.text_muted },
     markdownLinkText = { fg = c.accent, underline = true },
     markdownUrl = { fg = c.accent, underline = true },
 
@@ -333,7 +333,7 @@ local function get_highlight_groups(c)
     ["@punctuation.special"] = { fg = c.keyword },
 
     ["@string"] = { link = "String" },
-    ["@string.documentation"] = { fg = c.string, italic = true },
+    ["@string.documentation"] = { fg = c.string },
     ["@string.regexp"] = { fg = c.string, bold = true },
     ["@string.escape"] = { fg = c.number, bold = true },
     ["@string.special"] = { fg = c.number },
@@ -349,7 +349,7 @@ local function get_highlight_groups(c)
     ["@constant.macro"] = { fg = c.number },
 
     ["@function"] = { fg = c.func },
-    ["@function.builtin"] = { fg = c.func, italic = true },
+    ["@function.builtin"] = { fg = c.func },
     ["@function.call"] = { fg = c.func },
     ["@function.macro"] = { fg = c.func },
     ["@function.method"] = { fg = c.func },
@@ -372,17 +372,17 @@ local function get_highlight_groups(c)
     ["@label"] = { link = "Label" },
 
     ["@type"] = { link = "Type" },
-    ["@type.builtin"] = { fg = c.type, italic = true },
+    ["@type.builtin"] = { fg = c.type },
     ["@type.definition"] = { link = "Type" },
     ["@attribute"] = { fg = c.property },
     ["@property"] = { fg = c.property },
     ["@variable.member"] = { fg = c.property },
 
     ["@variable"] = { fg = c.variable },
-    ["@variable.builtin"] = { fg = c.variable, italic = true },
-    ["@variable.parameter"] = { fg = c.variable, italic = true },
+    ["@variable.builtin"] = { fg = c.variable },
+    ["@variable.parameter"] = { fg = c.variable },
     ["@module"] = { fg = c.type },
-    ["@module.builtin"] = { fg = c.type, italic = true },
+    ["@module.builtin"] = { fg = c.type },
 
     ["@tag"] = { fg = c.tag },
     ["@tag.attribute"] = { fg = c.property },
@@ -399,7 +399,7 @@ local function get_highlight_groups(c)
     ["@markup.heading.4"] = { fg = c.h4 },
     ["@markup.heading.5"] = { fg = c.h5 },
     ["@markup.heading.6"] = { fg = c.h6 },
-    ["@markup.quote"] = { fg = c.text_muted, italic = true },
+    ["@markup.quote"] = { fg = c.text_muted },
     ["@markup.raw"] = { fg = c.func, bg = c.bg_element },
     ["@markup.raw.block"] = { fg = c.func },
     ["@markup.link"] = { fg = c.accent },
