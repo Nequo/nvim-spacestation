@@ -23,7 +23,6 @@ vim.diagnostic.config {
   },
   -- Disable diagnostic virtual text in favor of explicitly showing messages
   virtual_text = false,
-  signs = true,
   -- virtual_lines = {
   --   current_line = true,
   --   severity = vim.diagnostic.severity.ERROR,

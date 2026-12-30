@@ -33,6 +33,9 @@ opt.splitbelow = true -- Prefer windows splitting to the bottom
 opt.updatetime = 1000 -- Make updates happen faster
 opt.hlsearch = true -- Highlight searches
 opt.scrolloff = 10 -- Make it so there are always ten lines below my cursor
+if vim.fn.has 'nvim-0.13' == 1 then
+  opt.scrolloffpad = 1
+end
 
 -- Tabs
 opt.autoindent = true
@@ -70,12 +73,13 @@ require 'lsp'
 require 'statusline'
 
 -- https://github.com/neovim/neovim/pull/27855
-require('vim._core.ui2').enable({
-  msg = {
-    targets = 'msg',
-    msg = { timeout = 3000 },
-  },
-})
+local ui2_msg = { targets = 'msg' }
+if vim.fn.has 'nvim-0.13' == 1 then
+  opt.messagesopt:append 'timeout:3000'
+else
+  ui2_msg.msg = { timeout = 3000 }
+end
+require('vim._core.ui2').enable { msg = ui2_msg }
 
 -- Plugins
 local gh = function(x)

@@ -1,13 +1,21 @@
+local root_names = {
+  ['buildServer.json'] = true,
+  ['.bsp'] = true,
+  ['compile_commands.json'] = true,
+  ['Package.swift'] = true,
+  ['.git'] = true,
+}
+
+local function is_root_marker(name)
+  return root_names[name] or vim.endswith(name, '.xcodeproj') or vim.endswith(name, '.xcworkspace')
+end
+
 return {
   cmd = { 'sourcekit-lsp' },
   filetypes = { 'swift', 'c', 'cpp' },
   root_dir = function(bufnr, on_dir)
     local filename = vim.api.nvim_buf_get_name(bufnr)
-    local patterns = { 'buildServer.json', '.bsp', '*.xcodeproj', '*.xcworkspace', 'compile_commands.json', 'Package.swift', '.git' }
-    local root = vim.fs.dirname(
-      vim.fs.find(patterns, { path = filename, upward = true })[1] or filename
-    )
-    on_dir(root)
+    on_dir(vim.fs.root(bufnr, is_root_marker) or vim.fs.dirname(filename))
   end,
   capabilities = {
     workspace = {

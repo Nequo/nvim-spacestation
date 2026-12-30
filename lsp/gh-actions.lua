@@ -1,3 +1,5 @@
+local uri_to_fname = vim.uri and vim.uri.to_fname or vim.uri_to_fname
+
 return {
   cmd = { 'gh-actions-language-server', '--stdio' },
   filetypes = { 'yaml' },
@@ -18,7 +20,7 @@ return {
       if type(result.path) ~= 'string' then
         return nil, nil
       end
-      local file_path = vim.uri_to_fname(result.path)
+      local file_path = uri_to_fname(result.path)
       if vim.fn.filereadable(file_path) == 1 then
         local f = assert(io.open(file_path, 'r'))
         local text = f:read '*a'
