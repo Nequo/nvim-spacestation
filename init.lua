@@ -90,8 +90,8 @@ vim.pack.add {
   { src = gh 'stevearc/oil.nvim' },
   { src = gh 'nvim-mini/mini.nvim' },
 }
--- 'auto' | 'light_parchment' | 'dark_ember' | 'dark_plum' | 'dark_forest'
-vim.g.dockside_mode = 'dark_forest'
+vim.g.dockside_mode = 'auto'
+vim.g.dockside_dark = 'dark_forest'
 vim.cmd.colorscheme 'dockside'
 local nts = require 'nvim-treesitter'
 local langs = { 'lua', 'rust', 'go', 'zig', 'yaml', 'swift' }
